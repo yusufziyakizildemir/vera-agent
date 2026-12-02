@@ -1,4 +1,4 @@
-const CACHE_NAME = "vera-pwa-v7";
+const CACHE_NAME = "vera-pwa-v8";
 self.addEventListener("install", () => {
   self.skipWaiting();
 });

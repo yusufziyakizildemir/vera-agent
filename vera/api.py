@@ -209,6 +209,18 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
         raw = await file.read()
         mime = file.content_type or ""
         if mime.startswith("image/"):
+            if cfg.gemini_api_key:
+                from vera.tools.vision_actions import auto_process_image
+
+                res = await auto_process_image(
+                    agent, raw, mime_type=mime, user_hint=message, session_id=session_id, channel="web"
+                )
+                return {
+                    "reply": res.get("reply", "Görsel incelendi."),
+                    "tools_used": res.get("tools_used", []),
+                    "filename": safe_name,
+                    "vision_kind": res.get("kind", "general"),
+                }
             reply = await agent.handle_message(
                 user_text=message,
                 session_id=session_id,
@@ -325,6 +337,14 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
 
     # --- Gemini Live Real-Time Bidirectional Voice WebSocket ---
     @app.websocket("/ws/live")
+    async def ws_live_legacy(websocket: WebSocket, token: str = Query(default="")) -> None:
+        if not _verify_token(token):
+            await websocket.close(code=4401)
+            return
+        await websocket.accept()
+        await run_gemini_live_bridge(websocket, agent, session_id="live_voice")
+
+    @app.websocket("/ws/live-voice")
     async def ws_live_voice(websocket: WebSocket, token: str = Query(default="")) -> None:
         if not _verify_token(token):
             await websocket.close(code=4401)

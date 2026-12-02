@@ -25,6 +25,11 @@ const state = {
   interimBuffer: "",
   silenceTimer: null,
   wakeLock: null,
+  liveWs: null,
+  liveWorkletNode: null,
+  liveNextPlayTime: 0,
+  liveAudioSources: [],
+  liveFallbackActive: false,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -503,10 +508,170 @@ function ensureDesktopSpeechRec() {
   }
 }
 
+/* ============================================================================
+   ENGINE C: FULL-DUPLEX REAL-TIME GEMINI LIVE WEBSOCKET (AudioWorklet + Zero-Downtime Fallback)
+   ============================================================================ */
+function startLegacyVoiceEngine() {
+  if (state.useVadRecorder) {
+    startMobileVadEngine();
+  } else {
+    ensureDesktopSpeechRec();
+  }
+}
+
+function stopLivePlayback() {
+  for (const src of state.liveAudioSources) {
+    try { src.stop(); } catch {}
+  }
+  state.liveAudioSources = [];
+  state.liveNextPlayTime = 0;
+  state.speaking = false;
+}
+
+function teardownLiveWs() {
+  stopLivePlayback();
+  if (state.liveWorkletNode) {
+    try { state.liveWorkletNode.disconnect(); } catch {}
+    state.liveWorkletNode = null;
+  }
+  if (state.liveWs) {
+    try { state.liveWs.close(); } catch {}
+    state.liveWs = null;
+  }
+}
+
+function playPcm24Chunk(b64) {
+  if (!state.audioCtx || !b64) return;
+  try {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const int16 = new Int16Array(bytes.buffer);
+    const float32 = new Float32Array(int16.length);
+    for (let i = 0; i < int16.length; i++) float32[i] = int16[i] / 32768.0;
+
+    const buf = state.audioCtx.createBuffer(1, float32.length, 24000);
+    buf.getChannelData(0).set(float32);
+    const src = state.audioCtx.createBufferSource();
+    src.buffer = buf;
+    src.connect(state.audioCtx.destination);
+    const startAt = Math.max(state.audioCtx.currentTime, state.liveNextPlayTime);
+    src.start(startAt);
+    state.liveNextPlayTime = startAt + buf.duration;
+    state.liveAudioSources.push(src);
+    src.onended = () => {
+      state.liveAudioSources = state.liveAudioSources.filter((x) => x !== src);
+      if (state.liveAudioSources.length === 0 && state.speaking) {
+        state.speaking = false;
+        setCoreVisual("awake", "CANLI SESLİ HAT AÇIK — KONUŞABİLİRSİNİZ");
+      }
+    };
+  } catch {}
+}
+
+async function startLiveVoiceWebSocket() {
+  if (state.liveFallbackActive || !window.WebSocket || !state.token) {
+    startLegacyVoiceEngine();
+    return;
+  }
+  if (state.liveWs && state.liveWs.readyState === WebSocket.OPEN) return;
+
+  try {
+    if (!state.micStream) {
+      state.micStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    }
+    if (!state.audioCtx) {
+      state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (state.audioCtx.state === "suspended") await state.audioCtx.resume();
+    if (!state.audioCtx.audioWorklet) throw new Error("AudioWorklet supported check failed");
+
+    await state.audioCtx.audioWorklet.addModule("/static/pcm-processor.js?v=8");
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const ws = new WebSocket(`${proto}://${location.host}/ws/live-voice?token=${encodeURIComponent(state.token)}`);
+    state.liveWs = ws;
+
+    let isReady = false;
+    const readyTimer = setTimeout(() => {
+      if (!isReady) {
+        state.liveFallbackActive = true;
+        teardownLiveWs();
+        startLegacyVoiceEngine();
+      }
+    }, 4500);
+
+    const fallbackToLegacy = () => {
+      clearTimeout(readyTimer);
+      if (!isReady) state.liveFallbackActive = true;
+      teardownLiveWs();
+      startLegacyVoiceEngine();
+    };
+
+    ws.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+
+      if (msg.type === "ready") {
+        isReady = true;
+        clearTimeout(readyTimer);
+        const src = state.audioCtx.createMediaStreamSource(state.micStream);
+        const worklet = new AudioWorkletNode(state.audioCtx, "pcm-processor");
+        state.liveWorkletNode = worklet;
+        worklet.port.onmessage = (pe) => {
+          if (ws.readyState !== WebSocket.OPEN || state.busy) return;
+          const bytes = new Uint8Array(pe.data);
+          let bin = "";
+          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+          ws.send(JSON.stringify({ type: "audio", data: btoa(bin) }));
+        };
+        src.connect(worklet);
+        setCoreVisual("awake", "CANLI SESLİ HAT AÇIK — KONUŞABİLİRSİNİZ");
+      } else if (msg.type === "audio" && msg.data) {
+        state.speaking = true;
+        setCoreVisual("speaking", "V.E.R.A. KONUŞUYOR (KESMEK İÇİN KONUŞUN)");
+        playPcm24Chunk(msg.data);
+      } else if (msg.type === "transcript") {
+        if (msg.role === "user") $("#jarvis-heard").textContent = `"${msg.text}"`;
+        else if (msg.role === "assistant") $("#jarvis-reply").textContent = msg.text;
+      } else if (msg.type === "tool_event") {
+        setCoreVisual(msg.status === "running" ? "busy" : "awake", msg.status === "running" ? `İŞLEM: ${msg.name}...` : "CANLI SESLİ HAT AÇIK");
+      } else if (msg.type === "interrupted") {
+        stopLivePlayback();
+        setCoreVisual("awake", "DİNLİYORUM YUSUF BEY — DEVAM EDİN");
+      } else if (msg.type === "turn_complete") {
+        if (state.liveAudioSources.length === 0) {
+          state.speaking = false;
+          setCoreVisual("awake", "CANLI SESLİ HAT AÇIK — KONUŞABİLİRSİNİZ");
+        }
+      } else if (msg.type === "error") {
+        fallbackToLegacy();
+      }
+    };
+
+    ws.onerror = fallbackToLegacy;
+    ws.onclose = () => {
+      clearTimeout(readyTimer);
+      if (state.liveWs === ws) {
+        state.liveWs = null;
+        if (!isReady) state.liveFallbackActive = true;
+        teardownLiveWs();
+        startLegacyVoiceEngine();
+      }
+    };
+  } catch {
+    state.liveFallbackActive = true;
+    teardownLiveWs();
+    startLegacyVoiceEngine();
+  }
+}
+
 /* Tap Handler on the Full-Screen V.E.R.A. Interface */
 $("#app-shell")?.addEventListener("click", () => {
   unlockMobileAudio();
   if (state.speaking) {
+    stopLivePlayback();
     interruptSpeech();
     return;
   }
@@ -516,10 +681,10 @@ $("#app-shell")?.addEventListener("click", () => {
     return;
   }
   playChime();
-  if (state.useVadRecorder) {
-    startMobileVadEngine();
+  if (!state.liveFallbackActive) {
+    startLiveVoiceWebSocket();
   } else {
-    ensureDesktopSpeechRec();
+    startLegacyVoiceEngine();
   }
 });
 
@@ -556,10 +721,10 @@ async function bootVera() {
     await api("/api/system/status");
     $("#login-screen").classList.add("hidden");
     $("#app-shell").classList.remove("hidden");
-    if (state.useVadRecorder) {
+    if (isMobile) {
       setCoreVisual("", "MİKROFONU AÇMAK İÇİN V.E.R.A. HALKASINA BİR KEZ DOKUNUN");
     } else {
-      ensureDesktopSpeechRec();
+      startLiveVoiceWebSocket();
     }
   } catch {
     localStorage.removeItem("vera_token");

@@ -155,11 +155,38 @@ class VoiceEngine:
         mp3, _ = await proc.communicate(wav)
         return mp3 if proc.returncode == 0 and mp3 else wav
 
+    async def synthesize_local_turbo(self, speech_text: str) -> bytes | None:
+        """Calls the user's home RTX 2070 Turbo TTS node (3s timeout, no char limit)."""
+        url = (self.settings.local_tts_url or "").strip().rstrip("/")
+        if not url:
+            return None
+        headers: dict[str, str] = {}
+        secret = (self.settings.local_tts_secret or "").strip()
+        if secret:
+            headers["Authorization"] = f"Bearer {secret}"
+        try:
+            async with httpx.AsyncClient(timeout=3.0, follow_redirects=True) as client:
+                resp = await client.post(
+                    f"{url}/synthesize",
+                    headers=headers,
+                    json={"text": speech_text, "language": "tr"},
+                )
+                if resp.status_code == 200 and resp.content:
+                    return resp.content
+        except Exception as exc:
+            logger.debug("Yerel RTX 2070 Turbo TTS ulaşılamadı, bulut yedeğine düşülüyor: %s", exc)
+        return None
+
     async def synthesize_mp3(self, text: str, voice: str | None = None) -> bytes:
-        """Cloned voice first (short replies), Edge-TTS fallback."""
+        """Local RTX 2070 Turbo first -> HF XTTS v2 clone -> Edge-TTS fallback."""
         speech_text = clean_text_for_speech(text)
         if not speech_text:
             raise ValueError("Seslendirilecek metin boş.")
+
+        local_audio = await self.synthesize_local_turbo(speech_text)
+        if local_audio:
+            self.last_engine = "local_turbo"
+            return local_audio
 
         self.last_engine = "edge"
         cloned = await self.synthesize_cloned(speech_text)

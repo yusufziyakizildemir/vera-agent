@@ -65,6 +65,14 @@ class VeraScheduler:
             replace_existing=True,
         )
 
+        # Weekly PubMed Gynecologic Literature Radar (Every Sunday 21:00 Europe/Istanbul)
+        self.scheduler.add_job(
+            self._run_weekly_academic_radar,
+            trigger=CronTrigger(day_of_week="sun", hour=21, minute=0, timezone=self.agent.settings.tz),
+            id="system_weekly_academic_radar",
+            replace_existing=True,
+        )
+
         self.scheduler.start()
         self._started = True
         logger.info("VERA 7/24 proaktif zamanlayıcı başlatıldı (%s).", self.agent.settings.timezone)
@@ -203,6 +211,18 @@ class VeraScheduler:
 
     async def _run_cloud_backup(self) -> None:
         await self.agent.cloud_sync.backup_async()
+
+    async def _run_weekly_academic_radar(self) -> None:
+        logger.info("Haftalık PubMed literatür radarı başlatılıyor...")
+        try:
+            from vera.tools.academic_radar import execute_weekly_literature_radar
+
+            res = await execute_weekly_literature_radar(self.agent, days=7)
+            logger.info("Haftalık PubMed radarı tamamlandı: %s yeni yayın.", res.get("count", 0))
+            if self.agent.cloud_sync.enabled:
+                await self.agent.cloud_sync.backup_async()
+        except Exception as exc:
+            logger.exception("Haftalık PubMed radarı hatası: %s", exc)
 
     async def _run_keepalive_ping(self) -> None:
         base = (self.agent.settings.public_base_url or "").rstrip("/")

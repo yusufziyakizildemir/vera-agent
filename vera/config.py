@@ -75,6 +75,16 @@ class Settings(BaseSettings):
     google_client_id: str = Field(default="")
     google_client_secret: str = Field(default="")
 
+    # Insta-OtoDM Orchestration
+    github_token: str = Field(default="")
+    insta_repo: str = Field(default="yusufziyakizildemir/insta-otodm")
+    insta_bot_url: str = Field(default="https://insta-otodm.onrender.com")
+    insta_bot_key: str = Field(default="")
+
+    # Local RTX 2070 Turbo TTS Node (Optional Hybrid Acceleration)
+    local_tts_url: str = Field(default="")
+    local_tts_secret: str = Field(default="")
+
     # Hardware & Proactive Schedules
     enable_playwright: bool = Field(default=False)
     dream_schedule_time: str = Field(default="03:30")

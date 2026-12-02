@@ -336,14 +336,33 @@ class TelegramGateway:
         tg_file = await msg.photo[-1].get_file()
         buf = io.BytesIO()
         await tg_file.download_to_memory(buf)
-        caption = msg.caption or "Bu görseli detaylı incele ve önemli noktaları Türkçe özetle."
         sid = f"tg_{update.effective_chat.id}"
-        reply = await self.agent.handle_message(
-            user_text=caption,
-            session_id=sid,
-            channel="telegram",
-            image_attachments=[{"bytes": buf.getvalue(), "mime_type": "image/jpeg"}],
-        )
+        hint = (msg.caption or "").strip()
+
+        if self.agent.settings.gemini_api_key:
+            from vera.agent import AgentReply
+            from vera.tools.vision_actions import auto_process_image
+
+            res = await auto_process_image(
+                self.agent,
+                buf.getvalue(),
+                mime_type="image/jpeg",
+                user_hint=hint,
+                session_id=sid,
+                channel="telegram",
+            )
+            reply = AgentReply(
+                text=res.get("reply", "Görsel incelendi."),
+                tools_used=res.get("tools_used", []),
+            )
+        else:
+            caption = hint or "Bu görseli detaylı incele ve önemli noktaları Türkçe özetle."
+            reply = await self.agent.handle_message(
+                user_text=caption,
+                session_id=sid,
+                channel="telegram",
+                image_attachments=[{"bytes": buf.getvalue(), "mime_type": "image/jpeg"}],
+            )
         await self._send_reply(update, reply, speak=bool(self._voice_mode_override))
 
     async def _on_document(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

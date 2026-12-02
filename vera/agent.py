@@ -14,8 +14,11 @@ from vera.config import Settings
 from vera.database import Database
 from vera.llm import LLMRouter
 from vera.memory import MemoryManager
+from vera.tools.academic_radar import register_academic_radar_tools
+from vera.tools.dictation_studio import register_dictation_studio_tools
 from vera.tools.documents import extract_document_text, register_document_tools
 from vera.tools.google_workspace import register_google_workspace_tools
+from vera.tools.insta_orchestrator import register_insta_orchestrator_tools
 from vera.tools.life_os import register_life_os_tools
 from vera.tools.live_intel import register_live_intel_tools
 from vera.tools.mcp_client import register_mcp_tools
@@ -25,6 +28,7 @@ from vera.tools.scheduler_tools import register_scheduler_tools
 from vera.tools.skill_manager import build_skills_prompt_index, register_skill_tools
 from vera.tools.smart_utils import register_smart_utils_tools
 from vera.tools.system_ops import register_system_tools
+from vera.tools.vision_actions import register_vision_action_tools
 from vera.tools.web_tools import register_web_tools
 from vera.voice import VoiceEngine
 
@@ -63,6 +67,10 @@ def build_default_registry() -> ToolRegistry:
     register_live_intel_tools(registry)
     register_life_os_tools(registry)
     register_smart_utils_tools(registry)
+    register_insta_orchestrator_tools(registry)
+    register_academic_radar_tools(registry)
+    register_dictation_studio_tools(registry)
+    register_vision_action_tools(registry)
     return registry
 
 
@@ -111,7 +119,20 @@ class VeraAgent:
         ),
         "productivity": (
             "görev", "yapılacak", "liste", "todo", "tamamla", "harcama", "bütçe",
-            "masraf", "ödedim", "harcadım", "market", "fatura",
+            "masraf", "ödedim", "harcadım", "market", "fatura", "dikte", "vaka",
+            "reels", "senaryo", "ders notu", "kvkk", "taslak",
+        ),
+        "insta": (
+            "instagram", "insta", "dm", "bilgi tabanı", "muayene", "randevu mesaj",
+            "kongre",
+        ),
+        "academic": (
+            "pubmed", "vnotes", "robotic", "isthmocele", "placenta", "accreta",
+            "literatür", "hakemlik", "dergipark", "wiley", "frontiers", "revizyon",
+            "deadline", "makale", "yayın",
+        ),
+        "vision": (
+            "fotoğraf", "görsel", "fiş", "fatura", "bilet", "davetiye", "şuna bak",
         ),
         "scheduler": (
             "hatırlat", "alarm", "zamanla", "yarın", "sabah", "dakika sonra",
@@ -361,6 +382,19 @@ class VeraAgent:
         }
 
     async def generate_morning_briefing(self) -> str:
+        from datetime import datetime
+
+        lit_note = ""
+        lit_path = self.settings.memory_dir / "weekly_literature.md"
+        if lit_path.exists():
+            age_hours = (time.time() - lit_path.stat().st_mtime) / 3600.0
+            is_monday = datetime.now(self.settings.tz).weekday() == 0
+            if is_monday or age_hours <= 48.0:
+                lit_note = (
+                    "\n- HAFTALIK PUBMED LİTERATÜR ÖZETİ (brifingde özetle):\n"
+                    + lit_path.read_text(encoding="utf-8")[:1800]
+                )
+
         prompt = (
             "Günaydın! Benim için bugünün Sabah Brifingini hazırla.\n"
             "1) `get_weather` ile İstanbul (veya USER.md'de kayıtlı şehrim) hava durumunu kontrol et.\n"
@@ -373,8 +407,11 @@ class VeraAgent:
             "`gmail_read_message` ile okuyup doçentlik başvuru aşamasını net özetle (gerekirse `MEMORY.md` kaydını güncelle). "
             "Yeni bildirim yoksa `search_memory` / `MEMORY.md` içindeki son kayıtlı doçentlik aşamasını kontrol edip "
             "yeni bir ÜAK/YÖK bildirimi gelmediğini belirt.\n"
-            "4) `list_scheduled_jobs` ve `list_web_watchers` ile bugünkü hatırlatmaları/takipleri kontrol et.\n"
-            "5) Kısa, enerjik, düzenli ve motive edici bir Türkçe sabah özeti sun."
+            "4) `get_insta_dm_stats` ile son 7 günlük Instagram DM istatistiklerini ve en sık sorulan konuları özetle "
+            "(bağlı değilse veya hata verirse sessizce atla).\n"
+            "5) `list_scheduled_jobs` ve `list_web_watchers` ile bugünkü hatırlatmaları/takipleri kontrol et.\n"
+            f"{lit_note}\n"
+            "6) Kısa, enerjik, düzenli ve motive edici bir Türkçe sabah özeti sun."
         )
         reply = await self.handle_message(
             user_text=prompt,
